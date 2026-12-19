@@ -1,3 +1,4 @@
+import { available } from './sources.ts';
 // What is running now, what needs the operator, and the push channel that tells the open console
 // when to look again. The live-session registry and the transcripts are only ever read.
 import { readFileSync, readdirSync, statSync, watch, type FSWatcher } from 'node:fs';
@@ -217,6 +218,7 @@ export class Live {
   }
 
   notifyIndex(sessionIds: string[]) {
+    if (!this.streams.size) return;
     for (const id of sessionIds) this.pendingSessions.add(id);
     this.schedule();
   }
@@ -278,7 +280,6 @@ export class Live {
 
   /** Watches the Claude home: indexes changed transcripts and follows the registry. */
   watch(indexer: Indexer) {
-    const projects = join(this.claudeHome, 'projects');
     const kick = () => {
       if (this.debounce) return;
       this.debounce = setTimeout(() => {
@@ -288,7 +289,8 @@ export class Live {
         void indexer.pass(paths).catch(() => undefined);
       }, 1000);
     };
-    try {
+    for (const root of indexer.roots.filter(available)) try {
+      const projects = root.path;
       this.watchers.push(
         watch(projects, { recursive: true }, (_event, filename) => {
           if (!filename || !String(filename).endsWith('.jsonl')) return;

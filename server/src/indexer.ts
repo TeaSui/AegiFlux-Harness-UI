@@ -1,9 +1,11 @@
 // Incremental indexer. Reads transcripts read-only, from the byte offset reached by the last pass
 // to the last complete line, and turns records into derived rows. Nothing here writes outside the
 // index database.
-import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, constants as FS } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync, constants as FS } from 'node:fs';
+import { resolve } from 'node:path';
+import { realPathInside } from './lines.ts';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { discover, normalize, type Root, type Host, type Discovered, type DecoderState } from './sources.ts';
 import type { Db } from './db.ts';
 import { getMeta, setMeta } from './db.ts';
 import { maskDeep, preview } from './redact.ts';
@@ -32,6 +34,7 @@ export type IndexStatus = {
 };
 
 type FileRow = {
+  host: Host; decoder: string;
   id: number; path: string; project: string; session_id: string; agent_id: string | null; agent_type: string | null;
   size: number; mtime_ms: number; offset: number; lines: number; tail_hash: string; deep_offset: number; deep_hash: string;
   skipped: number; missing: number; cwd: string | null; title: string | null; version: string | null; entrypoint: string | null;
@@ -39,8 +42,6 @@ type FileRow = {
 };
 
 type DeepMode = 'none' | 'changed' | 'all';
-type Discovered = { path: string; project: string; sessionId: string; agentId: string | null };
-
 export type ToolShape = { category: string; mcpServer: string | null; target: string };
 
 /** Classifies a tool call and extracts the one field that says what it acted on. */
@@ -104,7 +105,7 @@ export function promptOrigin(rec: any, text: string): string {
 export class Indexer {
   private db: Db;
   private claudeHome: string;
-  private projectsDir: string;
+  readonly roots: Root[];
   private prices: PriceTable;
   private loadPrices: () => PriceTable;
   private queue: Promise<unknown> = Promise.resolve();
@@ -119,12 +120,12 @@ export class Indexer {
   /** Whether the price table could be read at the last pass (the prices in use may be older, kept ones). */
   priceSourceReadable = true;
 
-  constructor(db: Db, claudeHome: string, loadPrices: () => PriceTable, now: () => number = Date.now, maxLine = MAX_LINE) {
+  constructor(db: Db, claudeHome: string, roots: Root[], loadPrices: () => PriceTable, now: () => number = Date.now, maxLine = MAX_LINE) {
     this.db = db;
     this.maxLine = maxLine;
     this.now = now;
     this.claudeHome = claudeHome;
-    this.projectsDir = join(claudeHome, 'projects');
+    this.roots = roots;
     this.loadPrices = loadPrices;
     this.prices = loadPrices();
     this.priceSourceReadable = this.prices.readable;
@@ -159,10 +160,10 @@ export class Indexer {
     const p = (sql: string) => this.db.prepare(sql);
     this.st = {
       fileByPath: p('SELECT * FROM files WHERE path = ?'),
-      insertFile: p('INSERT INTO files(path, project, session_id, agent_id, agent_type) VALUES(?, ?, ?, ?, ?)'),
+      insertFile: p('INSERT INTO files(path, project, session_id, agent_id, agent_type, host) VALUES(?, ?, ?, ?, ?, ?)'),
       updateFile: p(
         `UPDATE files SET size = ?, mtime_ms = ?, offset = ?, lines = ?, tail_hash = ?, deep_offset = ?, deep_hash = ?, skipped = ?, missing = 0,
-           cwd = ?, title = ?, version = ?, entrypoint = ?, git_branch = ?, permission_mode = ?, first_ts = ?, last_ts = ?, agent_type = ? WHERE id = ?`,
+           cwd = ?, title = ?, version = ?, entrypoint = ?, git_branch = ?, permission_mode = ?, first_ts = ?, last_ts = ?, agent_type = ?, decoder = ? WHERE id = ?`,
       ),
       upsertCall: p(
         `INSERT INTO api_calls(message_id, file_id, session_id, agent_id, ts, model, input, output, cache_read, cache_w5, cache_w1, cost, skill, plugin, line)
@@ -196,53 +197,21 @@ export class Indexer {
     };
   }
 
-  private discover(): Discovered[] {
-    const out: Discovered[] = [];
-    let projects: string[] = [];
-    try {
-      projects = readdirSync(this.projectsDir).sort();
-    } catch {
-      return out;
-    }
-    for (const project of projects) {
-      const dir = join(this.projectsDir, project);
-      let entries: string[];
-      try {
-        if (!lstatSync(dir).isDirectory()) continue;
-        entries = readdirSync(dir).sort(); // a stable order: a response id copied into a fork stays with the first file
-      } catch {
-        continue;
-      }
-      for (const name of entries) {
-        const p = join(dir, name);
-        if (name.endsWith('.jsonl')) {
-          if (isRegularFile(p)) out.push({ path: p, project, sessionId: name.slice(0, -6), agentId: null });
-          continue;
-        }
-        const sub = join(p, 'subagents');
-        let agents: string[];
-        try {
-          if (!lstatSync(p).isDirectory() || !lstatSync(sub).isDirectory()) continue;
-          agents = readdirSync(sub);
-        } catch {
-          continue;
-        }
-        for (const a of agents) {
-          if (!a.endsWith('.jsonl')) continue;
-          const ap = join(sub, a);
-          if (isRegularFile(ap)) out.push({ path: ap, project, sessionId: name, agentId: a.slice(0, -6).replace(/^agent-/, '') });
-        }
-      }
-    }
-    return out;
-  }
-
   private async runPass(paths: string[] | undefined, options: { deep?: boolean }): Promise<PassStats> {
     const started = Date.now();
     this.refreshPrices();
-    const all = this.discover();
+    const all = this.roots.flatMap(discover);
+    // Archiving a Codex session moves the transcript. Keep the original pointers and
+    // prefix checks. Prefer the active copy when both exist during a move.
+    const seenCodex = new Set<string>();
+    const unique = all.filter(d => {
+      if (d.host !== 'codex') return true;
+      if (seenCodex.has(d.sessionId)) return false;
+      seenCodex.add(d.sessionId);
+      return true;
+    });
     const wanted = paths ? new Set(paths) : null;
-    const targets = wanted ? all.filter((d) => wanted.has(d.path)) : all;
+    const targets = wanted ? unique.filter((d) => wanted.has(d.path)) : unique;
     // At start, files that changed while Aegis was not running get the deep check; on request, every file does.
     const deep: DeepMode = options.deep ? 'all' : this.deepPending && !wanted ? 'changed' : 'none';
     this.status = { ...this.status, state: 'indexing', progress: { done: 0, total: targets.length } };
@@ -390,8 +359,12 @@ export class Indexer {
       const stat = fstatSync(fd);
       if (!stat.isFile()) return 0;
       let row = this.st.fileByPath.get(d.path) as FileRow | undefined;
+      if (!row && d.host === 'codex') {
+        this.db.prepare("UPDATE files SET path = ? WHERE session_id = ? AND host = 'codex'").run(d.path, d.sessionId);
+        row = this.st.fileByPath.get(d.path) as FileRow | undefined;
+      }
       if (!row) {
-        this.st.insertFile.run(d.path, d.project, d.sessionId, d.agentId, d.agentId ? this.agentType(d.path) : null);
+        this.st.insertFile.run(d.path, d.project, d.sessionId, d.agentId, d.agentId ? this.agentType(d.path) : null, d.host);
         row = this.st.fileByPath.get(d.path) as FileRow;
         dirty.add(d.sessionId);
       }
@@ -410,12 +383,12 @@ export class Indexer {
         this.db.exec('BEGIN');
         this.purge(row.id);
         this.db.exec('COMMIT');
-        row = { ...row, offset: 0, lines: 0, skipped: 0, deep_offset: 0, deep_hash: '', tail_hash: '', cwd: null, title: null, version: null, entrypoint: null, git_branch: null, permission_mode: null, first_ts: null, last_ts: null };
+        row = { ...row, decoder: '{}', offset: 0, lines: 0, skipped: 0, deep_offset: 0, deep_hash: '', tail_hash: '', cwd: null, title: null, version: null, entrypoint: null, git_branch: null, permission_mode: null, first_ts: null, last_ts: null };
         dirty.add(d.sessionId);
       }
 
       const start = row.offset;
-      const ctx = { row: { ...row }, d, line: row.lines, skipped: row.skipped };
+      const ctx = { row: { ...row }, d, line: row.lines, skipped: row.skipped, state: JSON.parse(row.decoder) as DecoderState };
       // `committed` is the file position just after the last complete line that was ingested.
       let committed = start;
       let carry: Buffer[] = [];
@@ -429,7 +402,7 @@ export class Indexer {
         this.st.updateFile.run(
           size, stat.mtimeMs, committed, ctx.line, tailHash(fd, committed), deepOffset, deepHash, ctx.skipped,
           r.cwd, r.title, r.version, r.entrypoint, r.git_branch, r.permission_mode, r.first_ts, r.last_ts,
-          d.agentId ? (row!.agent_type ?? this.agentType(d.path)) : null, row!.id,
+          d.agentId ? (row!.agent_type ?? this.agentType(d.path)) : null, JSON.stringify(ctx.state), row!.id,
         );
       };
 
@@ -491,14 +464,23 @@ export class Indexer {
 
   private agentType(path: string): string | null {
     try {
-      const meta = JSON.parse(readFileSync(path.replace(/\.jsonl$/, '.meta.json'), 'utf8'));
-      return typeof meta?.agentType === 'string' ? meta.agentType : null;
+      const sidecar = path.replace(/\.jsonl$/, '.meta.json');
+      if (!this.roots.some(root => realPathInside(sidecar, root.path))) return null;
+      const fd = openSync(sidecar, FS.O_RDONLY | (FS.O_NOFOLLOW ?? 0) | FS.O_NONBLOCK);
+      try {
+        const stat = fstatSync(fd);
+        if (!stat.isFile() || stat.size > 65536) return null;
+        const meta = JSON.parse(readFileSync(fd, 'utf8'));
+        return typeof meta?.agentType === 'string' ? preview(meta.agentType, 100) : null;
+      } finally {
+        closeSync(fd);
+      }
     } catch {
       return null;
     }
   }
 
-  private ingestLine(ctx: { row: FileRow; d: Discovered; line: number; skipped: number }, lineBuf: Buffer) {
+  private ingestLine(ctx: { row: FileRow; d: Discovered; line: number; skipped: number; state: DecoderState }, lineBuf: Buffer) {
     if (lineBuf.length === 0) return;
     if (lineBuf.length >= REQUEST_LOG_PREFIX.length && lineBuf.subarray(0, REQUEST_LOG_PREFIX.length).equals(REQUEST_LOG_PREFIX)) {
       // The harness's API request log: large, and nothing Aegis derives comes from it.
@@ -517,7 +499,7 @@ export class Indexer {
       return;
     }
     try {
-      this.ingest(ctx, rec);
+      this.ingest(ctx, normalize(rec, ctx.row, ctx.line, ctx.state));
     } catch {
       // A record of an unexpected shape must never stop the pass.
       ctx.skipped++;
@@ -565,7 +547,7 @@ export class Indexer {
           const m = rec.compactMetadata ?? {};
           this.st.insertEvent.run(fileId, sid, agentId, ts, 'compaction', String(m.trigger ?? ''), null, intOrNull(m.durationMs), null, intOrNull(m.preTokens), intOrNull(m.postTokens), line);
         } else if (rec.subtype === 'turn_duration') {
-          this.st.insertEvent.run(fileId, sid, agentId, ts, 'turn', null, null, intOrNull(rec.durationMs), null, intOrNull(rec.messageCount), null, line);
+          this.st.insertEvent.run(fileId, sid, agentId, ts, 'turn', null, null, intOrNull(rec.durationMs), null, intOrNull(rec.messageCount), intOrNull(rec.timeToFirstTokenMs), line);
         } else if (rec.subtype === 'stop_hook_summary' && Array.isArray(rec.hookInfos)) {
           // Stop hooks are recorded as one summary per stop; each entry is one run.
           for (const h of rec.hookInfos.slice(0, 50)) {
@@ -643,11 +625,14 @@ export class Indexer {
         // searchable targets are commands, file paths, URLs and patterns; the inputs of other tools are not indexed
         if (target && ['exec', 'write', 'read', 'fetch'].includes(shape.category)) this.st.search.run(target, d.sessionId, row.id, line, 'tool');
         const op = TOUCH_OP[block.name];
-        if (op && shape.target) this.st.touch.run(row.id, d.sessionId, preview(shape.target, 1000), op);
+        const paths: string[] = d.host === 'codex' && block.name === 'Edit' && Array.isArray(block.input?.paths)
+          ? block.input.paths.map((path: string) => cwd?.startsWith('/') ? resolve(cwd, path) : path)
+          : [shape.target];
+        if (op) for (const path of paths) if (path) this.st.touch.run(row.id, d.sessionId, preview(path, 1000), op);
         let findings: Finding[] = [];
         if (shape.category === 'exec') findings = matchShell(shape.target);
         else if (block.name === 'Read') findings = matchRead(shape.target);
-        else if (shape.category === 'write') findings = matchWrite(shape.target, { cwd: cwd ?? '', claudeHome: this.claudeHome });
+        else if (shape.category === 'write') findings = paths.flatMap(path => matchWrite(path, { cwd: cwd ?? '', claudeHome: this.claudeHome }));
         for (const f of findings) {
           this.st.insertFinding.run(`${block.id}:${f.ruleId}`, row.id, d.sessionId, block.id, f.ruleId, f.severity, SEVERITY_RANK[f.severity], preview(f.evidence, 600), ts, line);
         }
@@ -666,7 +651,7 @@ export class Indexer {
         if (block.type === 'text' && typeof block.text === 'string') texts.push(block.text);
         else if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
           const perm = rec.permissionDecision && typeof rec.permissionDecision === 'object' ? rec.permissionDecision : null;
-          const denial = typeof rec.toolDenialKind === 'string' ? rec.toolDenialKind : null;
+          const denial = typeof rec.toolDenialKind === 'string' ? rec.toolDenialKind : typeof block.denial === 'string' ? block.denial : null;
           const status = denial || perm?.decision === 'reject' ? 'denied' : block.is_error ? 'error' : 'ok';
           const started = this.st.toolTs.get(block.tool_use_id) as { ts: number } | undefined;
           if (!started) continue; // a result with no call is ignored
@@ -709,6 +694,9 @@ export class Indexer {
           )
           .get(sid) as any;
         const models = (db.prepare('SELECT model, COUNT(*) n FROM api_calls WHERE session_id = ? AND model IS NOT NULL GROUP BY model ORDER BY n DESC').all(sid) as any[]).map((r) => r.model);
+        const states = files.map(f => JSON.parse(f.decoder) as DecoderState);
+        for (const state of states) if (state.model && !models.includes(state.model)) models.push(state.model);
+        const project = lead.host === 'codex' && lead.cwd ? lead.cwd.replace(/[^A-Za-z0-9]/g, '-') : lead.project;
         // one figure per process run (its start time), whichever of the session's files recorded it
         const reported = db.prepare('SELECT COUNT(*) runs, SUM(total) total FROM (SELECT MAX(total) total FROM cost_state WHERE session_id = ? GROUP BY start_time)').get(sid) as any;
         const tools = db
@@ -738,11 +726,13 @@ export class Indexer {
              api_errors = excluded.api_errors, hook_failures = excluded.hook_failures, compactions = excluded.compactions, subagents = excluded.subagents,
              risk = excluded.risk, findings = excluded.findings`,
         ).run(
-          sid, lead.project, lead.cwd, title, firstTs, lastTs, lead.version, lead.entrypoint, lead.git_branch, lead.permission_mode, main ? 1 : 0, prompts.n,
+          sid, project, lead.cwd, title, firstTs, lastTs, lead.version, lead.entrypoint, lead.git_branch, lead.permission_mode, main ? 1 : 0, prompts.n,
           JSON.stringify(models), calls.n, calls.input, calls.output, calls.cache_read, calls.w5, calls.w1, calls.cost, calls.unpriced,
           reported.runs > 0 ? reported.total : null, reported.runs, tools.n, tools.errors, tools.denied, ev.api_errors, ev.hook_failures, ev.compactions,
           files.filter((f) => f.agent_id !== null).length, risk.risk, risk.n,
         );
+        db.prepare('UPDATE sessions SET host = ?, deepseek = ?, parent = ? WHERE id = ?')
+          .run(lead.host, Number(states.some(s => s.deepseek)), states[0].parent ?? null, sid);
       }
       db.exec('COMMIT');
     } catch (e) {
@@ -761,14 +751,6 @@ const oneLine = (s: string, max: number) => {
   return t.length > max ? t.slice(0, max - 1) + '…' : t;
 };
 const yieldToLoop = () => new Promise<void>((r) => setImmediate(r));
-
-function isRegularFile(p: string) {
-  try {
-    return lstatSync(p).isFile();
-  } catch {
-    return false;
-  }
-}
 
 function hashRange(fd: number, from: number, to: number): string {
   const h = createHash('sha256');

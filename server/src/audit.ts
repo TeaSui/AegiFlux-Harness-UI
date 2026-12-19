@@ -14,6 +14,8 @@ export const EXPORT_MAX = 100_000;
 export type LedgerFilter = {
   tool: string | null;
   category: (typeof LEDGER_CATEGORIES)[number] | null;
+  host: string | null;
+  deepseek: boolean;
   project: string | null;
   session: string | null;
   outcome: (typeof OUTCOMES)[number] | null;
@@ -33,6 +35,8 @@ function ledgerWhere(f: LedgerFilter) {
     where.push(`${column} = ?`);
     args.push(value);
   };
+  eq('s.host', f.host);
+  if (f.deepseek) where.push('s.deepseek = 1');
   eq('c.name', f.tool);
   eq('c.category', f.category);
   eq('s.project', f.project);
@@ -53,7 +57,7 @@ function ledgerWhere(f: LedgerFilter) {
   return { clause: `FROM tool_calls c JOIN sessions s ON s.id = c.session_id WHERE ${where.join(' AND ')}`, args };
 }
 
-const LEDGER_COLUMNS = `c.id, c.ts, c.session_id, s.project, s.cwd AS session_cwd, s.title, c.agent_id, c.name, c.category, c.mcp_server, c.target, c.status, c.denial_kind,
+const LEDGER_COLUMNS = `c.id, c.ts, c.session_id, s.host, s.deepseek, s.project, s.cwd AS session_cwd, s.title, c.agent_id, c.name, c.category, c.mcp_server, c.target, c.status, c.denial_kind,
   c.perm_decision, c.perm_source, c.perm_reason, c.duration_ms, c.file_id, c.line,
   (SELECT group_concat(rule_id) FROM findings WHERE tool_call_id = c.id) AS rules`;
 
@@ -62,6 +66,8 @@ const ledgerRow = (r: any) => ({
   ts: r.ts,
   session: r.session_id,
   sessionTitle: r.title,
+  host: r.host,
+  deepseek: !!r.deepseek,
   project: r.project,
   cwd: r.session_cwd,
   agentId: r.agent_id,
@@ -90,6 +96,8 @@ export type FindingFilter = {
   severity: Severity | null;
   state: 'open' | 'acknowledged' | null;
   rule: string | null;
+  host: string | null;
+  deepseek: boolean;
   project: string | null;
   session: string | null;
   from: number | null;
@@ -99,6 +107,11 @@ export type FindingFilter = {
 function findingWhere(f: FindingFilter) {
   const where: string[] = ['1 = 1'];
   const args: any[] = [];
+  if (f.host) {
+    where.push('s.host = ?');
+    args.push(f.host);
+  }
+  if (f.deepseek) where.push('s.deepseek = 1');
   if (f.severity) {
     where.push('f.rank >= ?');
     args.push(SEVERITY_RANK[f.severity]);
@@ -134,7 +147,7 @@ function findingWhere(f: FindingFilter) {
   };
 }
 
-const FINDING_COLUMNS = `f.id, f.ts, f.severity, f.rule_id, f.evidence, f.session_id, s.project, s.cwd, s.title AS session_title, f.tool_call_id, c.name AS tool,
+const FINDING_COLUMNS = `f.id, f.ts, f.severity, f.rule_id, f.evidence, f.session_id, s.host, s.deepseek, s.project, s.cwd, s.title AS session_title, f.tool_call_id, c.name AS tool,
   c.status AS outcome, f.file_id, f.line, COALESCE(t.status, 'open') AS state, COALESCE(t.note, '') AS note, t.at AS noted_at`;
 
 const findingRow = (r: any) => ({
@@ -149,6 +162,8 @@ const findingRow = (r: any) => ({
   notedAt: r.noted_at ?? null,
   session: r.session_id,
   sessionTitle: r.session_title,
+  host: r.host,
+  deepseek: !!r.deepseek,
   project: r.project,
   cwd: r.cwd,
   toolCall: r.tool_call_id,

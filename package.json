@@ -2,7 +2,7 @@
   "name": "aegis-harness-console",
   "version": "0.1.0",
   "private": true,
-  "description": "Aegis: a local-first console to use, monitor, audit and operate Claude Code from the records the harness already writes.",
+  "description": "AegisFlux: local tracking, tracing and audit for Claude Code, Codex CLI, Qoder CLI and DeepSeek sessions.",
   "type": "module",
   "license": "MIT",
   "engines": {

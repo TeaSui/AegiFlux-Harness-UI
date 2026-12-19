@@ -1,3 +1,4 @@
+import { normalize, type Host } from './sources.ts';
 // The path of a session: the machinery of the harness it went through, in order. The instruction files
 // that were loaded, the hooks that ran, the skills it entered, how each tool call was let through or
 // stopped, the subagents it handed work to and the MCP servers it called. Read from the transcript on
@@ -43,7 +44,7 @@ function promptLine(body: string, origin: string): string {
 /** Two spellings of one skill: the name alone, or the name behind its plugin. */
 const sameSkill = (a: string | null, b: string) => a !== null && (a === b || a.endsWith(`:${b}`) || b.endsWith(`:${a}`));
 
-export function buildPath(file: { id: number; path: string; offset: number }, maxLine: number, subagent = false) {
+export function buildPath(file: { id: number; path: string; offset: number; host: Host; session_id: string; agent_id: string | null }, maxLine: number, subagent = false) {
   const steps: Array<Step & { key: string }> = [];
   const pending = new Map<string, string>(); // tool call id -> tool name
   let turn = 0;
@@ -73,12 +74,13 @@ export function buildPath(file: { id: number; path: string; offset: number }, ma
     steps.push({ lane, key, count: 1, ts: at.ts, file: file.id, line: at.line, lastLine: at.line, turn, ...s });
   };
 
+  const state = {};
   forEachLine(file.path, file.offset, maxLine, (buf, line) => {
     if (!buf || buf.length === 0) return;
     if (buf.length >= REQUEST_LOG_PREFIX.length && buf.subarray(0, REQUEST_LOG_PREFIX.length).equals(REQUEST_LOG_PREFIX)) return;
     let rec: any;
     try {
-      rec = JSON.parse(buf.toString('utf8'));
+      rec = normalize(JSON.parse(buf.toString('utf8')), file, line, state);
     } catch {
       return;
     }
@@ -189,7 +191,7 @@ export function buildPath(file: { id: number; path: string; offset: number }, ma
             else if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string') {
               const tool = pending.get(block.tool_use_id);
               const perm = rec.permissionDecision && typeof rec.permissionDecision === 'object' ? rec.permissionDecision : null;
-              const denial = typeof rec.toolDenialKind === 'string' ? text(rec.toolDenialKind, 40) : null;
+              const denial = typeof rec.toolDenialKind === 'string' ? text(rec.toolDenialKind, 40) : typeof block.denial === 'string' ? text(block.denial, 40) : null;
               if (!tool || (!perm && !denial)) continue;
               // a denial the harness recorded without a decision is still a stop, by whatever kind it names
               const by = perm

@@ -127,7 +127,7 @@ export function inventory(db: Db, claudeHome: string, configFile: string) {
   if (existsSync(claudeHome) && !existsSync(join(claudeHome, 'settings.json'))) unreadable.push('settings.json (user, not found)');
 
   if (!existsSync(claudeHome)) unreadable.push('the Claude home (not found)');
-  const cwds = (db.prepare('SELECT DISTINCT cwd FROM sessions WHERE cwd IS NOT NULL ORDER BY cwd LIMIT 2000').all() as Array<{ cwd: string }>).map((r) => r.cwd);
+  const cwds = (db.prepare("SELECT DISTINCT cwd FROM sessions WHERE host = 'claude' AND cwd IS NOT NULL ORDER BY cwd LIMIT 2000").all() as Array<{ cwd: string }>).map((r) => r.cwd);
   const config = readJson(configFile);
   if (!config.found) unreadable.push('the user configuration file (not found)');
   else if (!config.readable) unreadable.push('the user configuration file');

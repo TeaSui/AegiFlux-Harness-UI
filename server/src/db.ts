@@ -2,9 +2,9 @@
 // the durable tables (triage, integrity alerts, re-pricing events) are never dropped by a rebuild.
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 7;
 
 const DURABLE = `
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -19,6 +19,7 @@ const DERIVED_TABLES = ['files', 'sessions', 'api_calls', 'tool_calls', 'events'
 
 const DERIVED = `
 CREATE TABLE files(
+  host TEXT NOT NULL, decoder TEXT NOT NULL DEFAULT '{}',
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, project TEXT NOT NULL, session_id TEXT NOT NULL, agent_id TEXT, agent_type TEXT,
   size INTEGER NOT NULL DEFAULT 0, mtime_ms REAL NOT NULL DEFAULT 0, offset INTEGER NOT NULL DEFAULT 0, lines INTEGER NOT NULL DEFAULT 0,
   tail_hash TEXT NOT NULL DEFAULT '', deep_offset INTEGER NOT NULL DEFAULT 0, deep_hash TEXT NOT NULL DEFAULT '',
@@ -26,6 +27,7 @@ CREATE TABLE files(
   cwd TEXT, title TEXT, version TEXT, entrypoint TEXT, git_branch TEXT, permission_mode TEXT, first_ts INTEGER, last_ts INTEGER);
 CREATE INDEX files_session ON files(session_id);
 CREATE TABLE sessions(
+  host TEXT NOT NULL DEFAULT 'claude', deepseek INTEGER NOT NULL DEFAULT 0, parent TEXT,
   id TEXT PRIMARY KEY, project TEXT NOT NULL, cwd TEXT, title TEXT, first_ts INTEGER, last_ts INTEGER, version TEXT, entrypoint TEXT,
   git_branch TEXT, permission_mode TEXT, has_main INTEGER NOT NULL DEFAULT 1, prompts INTEGER NOT NULL DEFAULT 0, models TEXT NOT NULL DEFAULT '[]',
   api_calls INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, cache_read INTEGER NOT NULL DEFAULT 0,
@@ -77,10 +79,22 @@ export type Db = DatabaseSync;
 const within = (child: string, parent: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 
 /** Creates the owner-only state directory and refuses unsafe locations (AUTHZ-05, DATA-06). */
-export function prepareStateDir(stateDir: string, claudeHome: string): string {
+export function prepareStateDir(stateDir: string, claudeHome: string, others: string[] = []): string {
   const dir = resolve(stateDir);
   const home = existsSync(claudeHome) ? realpathSync(claudeHome) : resolve(claudeHome);
   if (within(dir, home) || within(dir, resolve(claudeHome))) throw new Error('The Aegis state directory may not be inside the Claude home.');
+  // Resolve the nearest existing parent before creating a new directory under a symlink.
+  let ancestor = dir;
+  const pending: string[] = [];
+  while (!existsSync(ancestor) && dirname(ancestor) !== ancestor) {
+    pending.unshift(basename(ancestor));
+    ancestor = dirname(ancestor);
+  }
+  const target = join(realpathSync(ancestor), ...pending);
+  for (const other of others) {
+    if (within(dir, resolve(other)) || (existsSync(other) && within(target, realpathSync(other))))
+      throw new Error('The state directory may not be inside an agent home.');
+  }
   if (existsSync(dir)) {
     const st = lstatSync(dir);
     if (st.isSymbolicLink()) throw new Error('The Aegis state directory is a symbolic link; refusing to use it.');

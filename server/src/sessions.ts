@@ -7,6 +7,8 @@ export const MARK_OPEN = '\u0002';
 export const MARK_CLOSE = '\u0003';
 
 export type SessionFilter = {
+  host: string | null;
+  deepseek: boolean;
   q: string | null;
   project: string | null;
   model: string | null;
@@ -16,6 +18,7 @@ export type SessionFilter = {
   /** Only sessions that got a response in this span (both ends given). */
   callsFrom: number | null;
   callsTo: number | null;
+  issues: boolean;
   errors: boolean;
   risk: Severity | null;
   ids: string[] | null;
@@ -29,6 +32,9 @@ const usageOf = (r: any) => ({ input: r.input, output: r.output, cacheRead: r.ca
 export function sessionRow(r: any) {
   return {
     id: r.id,
+    host: r.host,
+    deepseek: !!r.deepseek,
+    parent: r.parent,
     project: r.project,
     cwd: r.cwd,
     title: r.title ?? '(untitled)',
@@ -75,10 +81,17 @@ export function listSessions(db: Db, f: SessionFilter) {
   const where: string[] = [];
   const args: any[] = [];
   let fts: string | null = null;
+  if (f.host) {
+    where.push('s.host = ?');
+    args.push(f.host);
+  }
+  if (f.deepseek) where.push('s.deepseek = 1');
   if (f.q) {
     fts = ftsExpression(f.q);
-    where.push('s.id IN (SELECT session_id FROM search WHERE search MATCH ?)');
-    args.push(fts);
+    where.push(`(s.id IN (SELECT session_id FROM search WHERE search MATCH ?)
+      OR s.id IN (?, ?, ?) OR s.id IN (SELECT session_id FROM tool_calls WHERE id = ?)
+      OR s.id IN (SELECT session_id FROM api_calls WHERE message_id = ?))`);
+    args.push(fts, f.q, 'codex:' + f.q, 'qoder:' + f.q, f.q, f.q);
   }
   if (f.project) {
     where.push('s.project = ?');
@@ -104,6 +117,7 @@ export function listSessions(db: Db, f: SessionFilter) {
     where.push('EXISTS (SELECT 1 FROM api_calls c WHERE c.session_id = s.id AND c.ts >= ? AND c.ts <= ?)');
     args.push(f.callsFrom, f.callsTo);
   }
+  if (f.issues) where.push('(s.tool_errors + s.tool_denied + s.api_errors + s.hook_failures > 0)');
   if (f.errors) where.push('(s.tool_errors > 0 OR s.api_errors > 0 OR s.hook_failures > 0)');
   if (f.risk) {
     where.push('s.risk >= ?');
@@ -184,7 +198,8 @@ export function getSession(db: Db, id: string) {
     links,
     sourceRemoved: files.some((f) => f.missing === 1),
     skippedLines: files.reduce((n, f) => n + f.skipped, 0),
-    resumeCommand: resumeCommand(row.hasMain, id, r.cwd),
+    children: db.prepare('SELECT id, title FROM sessions WHERE parent = ?').all(id),
+    resumeCommand: row.host === 'claude' && !row.deepseek ? resumeCommand(row.hasMain, id, r.cwd) : null,
   };
 }
 
@@ -201,17 +216,17 @@ export function resumeCommand(hasMain: boolean, id: string, cwd: string | null):
 }
 
 /** A project's folder: the working directory whose encoded form is the project id, else the shortest one seen. */
-export function projectCwd(db: Db, project: string): string | null {
-  const cwds = (db.prepare('SELECT DISTINCT cwd FROM sessions WHERE project = ? AND cwd IS NOT NULL').all(project) as Array<{ cwd: string }>).map((r) => r.cwd);
+export function projectCwd(db: Db, project: string, control = false): string | null {
+  const cwds = (db.prepare('SELECT DISTINCT cwd FROM sessions WHERE project = ? AND cwd IS NOT NULL AND (? = 0 OR host = \'claude\')').all(project, Number(control)) as Array<{ cwd: string }>).map((r) => r.cwd);
   if (cwds.length === 0) return null;
   return cwds.find((c) => c.replace(/[^A-Za-z0-9]/g, '-') === project) ?? cwds.sort((a, b) => a.length - b.length || a.localeCompare(b))[0];
 }
 
-export function projects(db: Db) {
+export function projects(db: Db, control = false) {
   const rows = db
     .prepare('SELECT project AS id, COUNT(*) AS sessions, MAX(last_ts) AS lastTs, COALESCE(SUM(cost), 0) AS cost FROM sessions GROUP BY project ORDER BY lastTs DESC')
     .all() as Array<{ id: string; sessions: number; lastTs: number; cost: number }>;
-  return rows.map((r) => ({ ...r, cwd: projectCwd(db, r.id) }));
+  return rows.map((r) => ({ ...r, cwd: projectCwd(db, r.id, control) })).filter(r => !control || r.cwd);
 }
 
 export function facets(db: Db) {
