@@ -1,3 +1,4 @@
+import { Host, SourceFilter } from './Traces';
 // Audit: what ran and who let it, what looked dangerous, whether history was touched, and what
 // was done through this console.
 import { useEffect, useState } from 'react';
@@ -71,7 +72,7 @@ function Triage({ finding, onDone }: { finding: any; onDone: () => void }) {
 
 function Findings({ query }: { query: URLSearchParams }) {
   const stateParam = query.get('state') === 'all' ? null : (query.get('state') ?? 'open');
-  const params = { severity: query.get('severity'), rule: query.get('rule'), session: query.get('session'), project: query.get('project') };
+  const params = { severity: query.get('severity'), rule: query.get('rule'), session: query.get('session'), project: query.get('project'), host: query.get('host'), deepseek: query.get('deepseek') };
   const offset = Number(query.get('offset') ?? 0) || 0;
   const list = useApi<any>(`/api/audit/findings${qs({ ...params, state: stateParam, limit: 100, offset })}`, 'all');
   const [open, setOpen] = useState<string | null>(null);
@@ -114,6 +115,7 @@ function Findings({ query }: { query: URLSearchParams }) {
         </Plate>
       ) : null}
       <div className="filters">
+        <SourceFilter query={query} />
         <div className="seg">
           {[['open', 'Open'], ['acknowledged', 'Acknowledged'], ['all', 'All']].map(([v, label]) => (
             <button key={v} aria-pressed={(query.get('state') ?? 'open') === v} onClick={() => setQuery({ state: v === 'open' ? null : v, offset: null })}>{label}</button>
@@ -152,7 +154,7 @@ function Findings({ query }: { query: URLSearchParams }) {
                     {f.note && open !== f.id ? <div className="cell-sub">Note: {f.note}</div> : null}
                     {open === f.id ? <Triage finding={f} onDone={list.reload} /> : null}
                   </td>
-                  <td style={{ maxWidth: 240 }}><div className="clip">{f.sessionTitle ?? f.session}</div><div className="cell-sub clip" title={f.cwd ?? f.project}>{shortPath(f.cwd) || f.project}</div></td>
+                  <td style={{ maxWidth: 240 }}><Host host={f.host} deepseek={f.deepseek} /><div className="clip">{f.sessionTitle ?? f.session}</div><div className="cell-sub clip" title={f.cwd ?? f.project}>{shortPath(f.cwd) || f.project}</div></td>
                   <td className="nowrap" title={fullTime(f.ts)}>{when(f.ts)}</td>
                   <td>{f.outcome ? <Outcome status={f.outcome} /> : <span className="muted">session-wide</span>}</td>
                   <td>{f.state === 'open' ? <Pill tone="warn" icon={null}>open</Pill> : <Pill tone="good">acknowledged</Pill>}</td>
@@ -209,7 +211,7 @@ function Ledger({ query }: { query: URLSearchParams }) {
   const days = query.get('days');
   const [anchor] = useState(() => Date.now());
   const params = {
-    q: query.get('q'), tool: query.get('tool'), category: query.get('category'), outcome: query.get('outcome'), project: query.get('project'), session: query.get('session'),
+    q: query.get('q'), tool: query.get('tool'), category: query.get('category'), outcome: query.get('outcome'), project: query.get('project'), host: query.get('host'), deepseek: query.get('deepseek'), session: query.get('session'),
     from: days ? String(anchor - Number(days) * 86_400_000) : null,
   };
   const offset = Number(query.get('offset') ?? 0) || 0;
@@ -220,6 +222,7 @@ function Ledger({ query }: { query: URLSearchParams }) {
   return (
     <>
       <div className="filters">
+        <SourceFilter query={query} />
         <input data-filter className="field grow" type="search" value={text} placeholder="Find in commands, paths and URLs   /" aria-label="Find in targets" onChange={(e) => setText(e.target.value)} />
         <select className="field" value={query.get('category') ?? ''} onChange={sel('category')} aria-label="Kind">
           <option value="">Every kind</option>
@@ -261,7 +264,7 @@ function Ledger({ query }: { query: URLSearchParams }) {
                     <td className="nowrap"><span className="cell-main">{r.mcpServer ? r.tool.slice(r.tool.lastIndexOf('__') + 2) : r.tool}</span>{r.mcpServer ? <div className="cell-sub">{r.mcpServer}</div> : null}</td>
                     <td style={{ maxWidth: 560, minWidth: 300 }}>
                       <div className="mono" style={{ overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{r.target}</div>
-                      <div className="cell-sub clip">{r.sessionTitle ?? r.session}, {shortPath(r.cwd) || r.project}{r.findings.length ? <> <Pill tone="warn" icon={null}>{r.findings.join(', ')}</Pill></> : null}</div>
+                      <Host host={r.host} deepseek={r.deepseek} /><div className="cell-sub clip">{r.sessionTitle ?? r.session}, {shortPath(r.cwd) || r.project}{r.findings.length ? <> <Pill tone="warn" icon={null}>{r.findings.join(', ')}</Pill></> : null}</div>
                     </td>
                     <td><Outcome status={r.outcome} />{r.denialKind ? <div className="cell-sub">{r.denialKind}</div> : null}</td>
                     <td title={by.raw}>{by.label}</td>

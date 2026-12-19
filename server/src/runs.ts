@@ -96,7 +96,7 @@ export class Runs {
     if (typeof prompt !== 'string' || prompt.length < 1 || prompt.length > MAX_PROMPT) throw badRequest(`prompt must be text of 1 to ${MAX_PROMPT} characters`);
     if (typeof project !== 'string' || !project) throw badRequest('project must be the id of a known project');
     // The working directory comes from the index, never from the request.
-    const known = projectCwd(this.db, project);
+    const known = projectCwd(this.db, project, true);
     if (!known) throw badRequest('project must be the id of a known project');
     let cwd: string;
     try {

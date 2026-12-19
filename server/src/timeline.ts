@@ -1,6 +1,7 @@
 // Session timelines and raw records, read from the transcript on demand (the index holds only
 // pointers). Everything returned is masked; the one exception is the explicit per-record reveal.
 import { relative } from 'node:path';
+import { normalize, available, type Root, type Host } from './sources.ts';
 import type { Db } from './db.ts';
 import { notFound } from './http.ts';
 import { MAX_LINE, promptOrigin, shapeTool } from './indexer.ts';
@@ -12,7 +13,7 @@ const TEXT_MAX = 4000;
 const RECORD_MAX = 256 * 1024;
 const REQUEST_LOG_PREFIX = Buffer.from('{"type":"api-request');
 
-type FileRef = { id: number; path: string; offset: number; lines: number; session_id: string; agent_id: string | null; missing: number };
+type FileRef = { host: Host; id: number; path: string; offset: number; lines: number; session_id: string; agent_id: string | null; missing: number };
 
 export type Item = { kind: string; ts: number; file: number; line: number } & Record<string, unknown>;
 
@@ -33,18 +34,21 @@ function resultText(content: unknown): string {
 
 export class Timelines {
   private db: Db;
-  private claudeHome: string;
-  private projectsDir: string;
+  private roots: Root[];
   private cache = new Map<string, Item[]>();
   private paths = new Map<string, ReturnType<typeof buildPath>>();
 
   private maxLine: number;
 
-  constructor(db: Db, claudeHome: string, projectsDir: string, maxLine = MAX_LINE) {
+  constructor(db: Db, roots: Root[], maxLine = MAX_LINE) {
     this.db = db;
     this.maxLine = maxLine;
-    this.claudeHome = claudeHome;
-    this.projectsDir = projectsDir;
+    this.roots = roots;
+  }
+
+  invalidate() {
+    this.cache.clear();
+    this.paths.clear();
   }
 
   /** Resolves a session (and optionally one of its agents) to an indexed file. Request values never become paths. */
@@ -70,7 +74,9 @@ export class Timelines {
   }
 
   private readable(file: FileRef) {
-    if (file.missing || !realPathInside(file.path, this.projectsDir)) throw notFound();
+    const root = this.roots.find(r => r.host === file.host && available(r) && realPathInside(file.path, r.path));
+    if (file.missing || !root) throw notFound();
+    return root;
   }
 
   timeline(sessionId: string, agentId: string | null, offset: number, limit: number) {
@@ -103,6 +109,7 @@ export class Timelines {
   private build(file: FileRef): Item[] {
     const items: Item[] = [];
     const tools = new Map<string, Item>();
+    const state = {};
     let lastTs = 0;
     let mode: string | null = null;
     forEachLine(file.path, file.offset, this.maxLine, (buf, line) => {
@@ -110,7 +117,7 @@ export class Timelines {
       if (buf.length >= REQUEST_LOG_PREFIX.length && buf.subarray(0, REQUEST_LOG_PREFIX.length).equals(REQUEST_LOG_PREFIX)) return;
       let rec: any;
       try {
-        rec = JSON.parse(buf.toString('utf8'));
+        rec = normalize(JSON.parse(buf.toString('utf8')), file, line, state);
       } catch {
         return;
       }
@@ -199,7 +206,7 @@ export class Timelines {
           const item = tools.get(block.tool_use_id);
           if (!item || item.status !== 'pending') continue;
           const perm = rec.permissionDecision && typeof rec.permissionDecision === 'object' ? rec.permissionDecision : null;
-          const denial = typeof rec.toolDenialKind === 'string' ? rec.toolDenialKind : null;
+          const denial = typeof rec.toolDenialKind === 'string' ? rec.toolDenialKind : typeof block.denial === 'string' ? block.denial : null;
           item.status = denial || perm?.decision === 'reject' ? 'denied' : block.is_error ? 'error' : 'ok';
           item.denialKind = denial;
           item.allowedBy = perm ? { decision: String(perm.decision ?? ''), source: String(perm.source ?? ''), reason: String(perm.reasonType ?? perm.reasonCode ?? '') } : null;
@@ -272,7 +279,7 @@ export class Timelines {
       }
     });
     if (found === undefined) throw notFound();
-    const base = { file: file.id, line, session: file.session_id, agentId: file.agent_id, path: relative(this.claudeHome, file.path) };
+    const base = { file: file.id, line, session: file.session_id, agentId: file.agent_id, path: relative(this.readable(file).home, file.path), host: file.host };
     if (found === null) return { ...base, text: '', truncated: true, masked: !reveal, note: 'This line is larger than the line limit and is not shown.' };
     const raw = found.toString('utf8');
     let text = raw;

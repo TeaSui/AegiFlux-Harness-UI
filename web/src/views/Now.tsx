@@ -1,3 +1,4 @@
+import { Host } from './Traces';
 // Now: the harness drawn as a machine with its real traffic, what needs the operator beside it,
 // then every running session on a board.
 import { useEffect, useMemo, useState } from 'react';
@@ -31,7 +32,7 @@ function Machine({ map, live }: { map: any; live: any }) {
     const { nodes, size, narrowSize } = machine({
       you: { title: 'You', to: '/sessions' },
       harness: {
-        title: 'Claude Code',
+        title: 'All hosts',
         sub: sessions.length ? `${int(sessions.length)} running now, ${plural(map.sessions, 'session')} in this span` : `${plural(map.sessions, 'session')} in this span, none running`,
         to: sessions.length ? '/sessions?live=1' : '/sessions',
         tiles,
@@ -146,7 +147,7 @@ export function Now({ live, overview, query }: { live: Loaded<any>; overview: an
               ? sessions.length === 0
                 ? 'No Claude Code session is running on this machine.'
                 : `${plural(sessions.length, 'session')} running, ${sessions.filter((s) => s.status === 'busy').length} working.`
-              : 'Reading the live-session registry.'}
+              : 'Reading the live-session registry.'} The map covers all hosts. Process status comes from Claude Code.
           </p>
         </div>
         <span className="spacer" />
@@ -209,11 +210,11 @@ export function Now({ live, overview, query }: { live: Loaded<any>; overview: an
 
       <section className="section" aria-label="Running sessions">
         <div className="section-head">
-          <h2>Running</h2>
-          <p>From the harness's own registry; a session whose process is gone is not listed.</p>
+          <h2>Running in Claude Code</h2>
+          <p>Only sessions with a live process in the Claude registry appear here.</p>
         </div>
         {sessions.length === 0 ? (
-          <div className="panel"><Empty title="Nothing is running">Start Claude Code in a terminal and it appears here within a few seconds.</Empty></div>
+          <div className="panel"><Empty title="No active Claude processes">Start Claude Code in a terminal and it appears here within a few seconds.</Empty></div>
         ) : (
           <div className="board">
             {lanes.map((lane) => (
@@ -228,7 +229,7 @@ export function Now({ live, overview, query }: { live: Loaded<any>; overview: an
 
       <section className="section" aria-label="Recent sessions">
         <div className="section-head">
-          <h2>Recent sessions</h2>
+          <h2>Recent activity across hosts</h2>
           <p>{overview?.totals ? `${int(overview.totals.sessions)} indexed, ${money(overview.totals.cost)} in all.` : ''}</p>
           <span className="spacer" />
           <Link to="/sessions">All sessions</Link>
@@ -237,14 +238,17 @@ export function Now({ live, overview, query }: { live: Loaded<any>; overview: an
           <table>
             <tbody>
               {(recent.data?.items ?? []).map((s: any) => (
-                <tr key={s.id} data-row onClick={() => navigate(`/sessions/${encodeURIComponent(s.id)}`)}>
+                <tr key={s.id} data-row onClick={() => navigate(`/sessions/${encodeURIComponent(s.id)}?view=trace`)}>
                   <td>
                     <div className="cell-main clip" style={{ maxWidth: 560 }}>{s.title}</div>
                     <div className="cell-sub">{shortPath(s.cwd)}</div>
                   </td>
+                  <td>
+                    <Host host={s.host} deepseek={s.deepseek} />
+                  </td>
                   <td className="r">{when(s.lastTs, now)}</td>
                   <td className="r">{duration(s.durationMs)}</td>
-                  <td className="r">{money(s.cost)}</td>
+                  <td className="r">{s.apiCalls && s.unpricedCalls === s.apiCalls ? 'Unpriced' : money(s.cost)}</td>
                   <td className="r">{s.risk ? <Severity level={s.risk} /> : <span className="muted">no findings</span>}</td>
                 </tr>
               ))}

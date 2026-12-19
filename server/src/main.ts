@@ -3,24 +3,26 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createApp, VERSION } from './app.ts';
 
-const HELP = `Aegis ${VERSION} — a local console for Claude Code
+const HELP = `AegisFlux ${VERSION} — local agent tracing
 
 Usage: aegis [options]
 
   --port <n>           Port on 127.0.0.1 (default 4317). A taken port fails the start.
-  --control            Enable the Run view: launch and stop headless runs. Off by default.
+  --control            Enable the Run view: launch and stop Claude Code runs. Off by default.
   --claude-home <dir>  Claude home to read (default ~/.claude). Opened read-only.
+  --codex-home <dir>   Codex rollout home (CODEX_HOME or ~/.codex).
+  --qoder-home <dir>   Qoder CLI home (QODER_CONFIG_DIR or ~/.qoder).
   --config <file>      User configuration file with the price table (default ~/.claude.json).
-  --state-dir <dir>    Where Aegis keeps its index and activity log (default ~/.aegis).
+  --state-dir <dir>    Where AegisFlux keeps its index and activity log (default ~/.aegis).
   --claude-bin <path>  Harness binary for --control (default: "claude" on the search path).
   --verify             Re-hash every indexed transcript at start (integrity check).
   -h, --help           Show this help.
 
-Aegis listens on loopback only and never writes inside the Claude home.`;
+AegisFlux listens on loopback only and never writes inside agent homes.`;
 
 function parseArgs(argv: string[]) {
   const out: Record<string, string | boolean> = {};
-  const takesValue = new Set(['port', 'claude-home', 'config', 'state-dir', 'claude-bin']);
+  const takesValue = new Set(['port', 'codex-home', 'qoder-home', 'claude-home', 'config', 'state-dir', 'claude-bin']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') out.help = true;
@@ -61,6 +63,8 @@ async function main() {
   try {
     app = await createApp({
       claudeHome: resolve(String(args['claude-home'] ?? join(home, '.claude'))),
+      codexHome: resolve(String(args['codex-home'] ?? (process.env.CODEX_HOME || join(home, '.codex')))),
+      qoderHome: resolve(String(args['qoder-home'] ?? (process.env.QODER_CONFIG_DIR || join(home, '.qoder')))),
       configFile: resolve(String(args.config ?? join(home, '.claude.json'))),
       stateDir: resolve(String(args['state-dir'] ?? join(home, '.aegis'))),
       port,
@@ -71,12 +75,12 @@ async function main() {
     });
   } catch (e) {
     const err = e as NodeJS.ErrnoException;
-    console.error(err.code === 'EADDRINUSE' ? `Port ${port} is already in use. Choose another with --port.` : `Aegis could not start: ${err.message}`);
+    console.error(err.code === 'EADDRINUSE' ? `Port ${port} is already in use. Choose another with --port.` : `AegisFlux could not start: ${err.message}`);
     process.exit(1);
   }
-  console.log(`\n  Aegis ${VERSION}  ·  ${args.control ? 'control mode: runs can be launched' : 'read-only (start with --control to launch runs)'}`);
+  console.log(`\n  AegisFlux ${VERSION}  ·  ${args.control ? 'control mode: runs can be launched' : 'read-only (start with --control to launch runs)'}`);
   console.log(`\n  Open  ${app.url}\n`);
-  console.log('  The link carries a one-time access token. Indexing the Claude home has started; the console shows progress.\n');
+  console.log('  The link carries a one-time access token. Indexing agent homes has started; the console shows progress.\n');
   const started = Date.now();
   app.index({ deep: args.verify === true }).then(
     () => {

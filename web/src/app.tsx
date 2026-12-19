@@ -4,6 +4,7 @@ import { get, qs, useApi } from './api';
 import { useLook } from './stage';
 import { when } from './format';
 import { Icon, Link, Mark, RecordHost, Shield, ToastHost, ViewIcon, navigate, useRoute } from './ui';
+import { Traces } from './views/Traces';
 import { Now } from './views/Now';
 import { Sessions } from './views/Sessions';
 import { Session } from './views/Session';
@@ -13,7 +14,8 @@ import { Ops } from './views/Ops';
 import { Run } from './views/Run';
 
 const VIEWS = [
-  { key: 'n', path: '/', label: 'Now', icon: 'now' },
+  { key: 't', path: '/', label: 'Traces', icon: 'traces' },
+  { key: 'n', path: '/now', label: 'Now', icon: 'now' },
   { key: 's', path: '/sessions', label: 'Sessions', icon: 'sessions' },
   { key: 'a', path: '/audit', label: 'Audit', icon: 'audit' },
   { key: 'c', path: '/cost', label: 'Cost', icon: 'cost' },
@@ -138,7 +140,7 @@ function useAlerts(attention: any[] | undefined): [AlertState, () => void] {
   const [permission, setPermission] = useState(() => (supported ? Notification.permission : 'denied'));
   const seen = useRef<Set<string> | null>(null);
   useEffect(() => {
-    document.title = attention?.length ? `(${attention.length}) Aegis` : 'Aegis';
+    document.title = attention?.length ? `(${attention.length}) AegisFlux` : 'AegisFlux';
     if (!attention) return;
     // a session that gains another finding is news again: the count is part of what was seen
     const keyOf = (a: any) => `${a.reason}|${a.session}|${a.count ?? ''}`;
@@ -320,7 +322,8 @@ export function App() {
 
   const section = '/' + (route.path.split('/')[1] ?? '');
   let view;
-  if (route.path === '/') view = <Now live={live} overview={overview.data} query={route.query} />;
+  if (route.path === '/') view = <Traces query={route.query} />;
+  else if (route.path === '/now') view = <Now live={live} overview={overview.data} query={route.query} />;
   else if (route.path === '/sessions') view = <Sessions query={route.query} facets={overview.data?.facets} />;
   else if (route.path.startsWith('/sessions/')) view = <Session id={safeDecode(route.path.slice('/sessions/'.length))} query={route.query} />;
   else if (section === '/audit') view = <Audit tab={route.path.split('/')[2] ?? 'findings'} query={route.query} />;
@@ -338,8 +341,8 @@ export function App() {
             <div className="brand">
               <Shield />
               <div>
-                <b>Aegis</b>
-                <span>Claude Code console</span>
+                <b>AegisFlux</b>
+                <span>Harness console</span>
               </div>
             </div>
             <div className="nav">
@@ -347,7 +350,7 @@ export function App() {
                 <Link key={v.path} to={v.path} current={v.path === '/' ? route.path === '/' : section === v.path} title={`${v.label} (g then ${v.key})`}>
                   <ViewIcon name={v.icon} />
                   <span>{v.label}</span>
-                  {v.path === '/' && attention > 0 ? <b className="count" title={`${attention} need you`}>{attention}</b> : null}
+                  {v.path === '/now' && attention > 0 ? <b className="count" title={`${attention} need you`}>{attention}</b> : null}
                   <kbd>{v.key}</kbd>
                 </Link>
               ))}

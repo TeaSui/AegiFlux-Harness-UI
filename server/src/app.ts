@@ -18,14 +18,19 @@ import { harnessMap } from './map.ts';
 import { HANDLED } from './http.ts';
 import { intParam, notFound } from './http.ts';
 
+import { sourcesSummary, trace, KINDS } from './traces.ts';
+import { roots, HOSTS } from './sources.ts';
+
 export const VERSION = '0.1.0';
 
 export type AppOptions = {
   claudeHome: string;
+  codexHome?: string;
+  qoderHome?: string;
   configFile: string;
   stateDir: string;
   port: number;
-  /** Watch the Claude home and index on change. Tests turn this off and call index() themselves. */
+  /** Watch the transcript roots and index on change. Tests turn this off and call index() themselves. */
   watch: boolean;
   quiet: boolean;
   control?: boolean;
@@ -57,17 +62,18 @@ const SEVERITIES = ['low', 'medium', 'high', 'critical'] as const;
 export async function createApp(options: AppOptions): Promise<App> {
   // Control mode needs the harness binary; find it before anything is opened.
   const bin = options.control ? resolveBinary(options.claudeBin) : null;
-  const stateDir = prepareStateDir(options.stateDir, options.claudeHome);
+  const sources = roots(options);
+  const stateDir = prepareStateDir(options.stateDir, options.claudeHome, sources.map(s => s.home));
   const unlock = lockStateDir(stateDir);
   const db = openDb(stateDir);
   const clock = options.now ?? Date.now;
-  const indexer = new Indexer(db, options.claudeHome, () => loadPrices(options.configFile), clock, options.maxLineBytes);
+  const indexer = new Indexer(db, options.claudeHome, sources, () => loadPrices(options.configFile), clock, options.maxLineBytes);
   const now = clock;
   const activity = new Activity(stateDir, now);
-  const timelines = new Timelines(db, options.claudeHome, join(options.claudeHome, 'projects'), options.maxLineBytes);
+  const timelines = new Timelines(db, sources, options.maxLineBytes);
   const deps: Deps = { db, indexer, options, now, stateDir, activity, timelines };
   const live = new Live(db, options.claudeHome, now);
-  indexer.onChange = (ids) => live.notifyIndex(ids);
+  indexer.onChange = (ids) => { timelines.invalidate(); live.notifyIndex(ids); };
   const router = new Router();
 
   router.get('/api/overview', () => {
@@ -89,7 +95,7 @@ export async function createApp(options: AppOptions): Promise<App> {
     };
   });
 
-  router.get('/api/projects', () => ({ items: projects(db) }));
+  router.get('/api/projects', ({ query }) => ({ items: projects(db, query.get('control') === '1') }));
 
   router.get('/api/live', () => live.snapshot());
   router.get('/api/events', ({ res }) => {
@@ -100,6 +106,8 @@ export async function createApp(options: AppOptions): Promise<App> {
   router.get('/api/sessions', ({ query }) => {
     const running = live.runningIds();
     const result = listSessions(db, {
+      host: optEnumParam(query, 'host', HOSTS),
+      deepseek: query.get('deepseek') === '1',
       q: strParam(query, 'q', 200),
       project: strParam(query, 'project'),
       model: strParam(query, 'model'),
@@ -108,6 +116,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       to: optIntParam(query, 'to'),
       callsFrom: optIntParam(query, 'callsFrom'),
       callsTo: optIntParam(query, 'callsTo'),
+      issues: query.get('issues') === '1',
       errors: query.get('errors') === '1',
       risk: optEnumParam(query, 'risk', SEVERITIES),
       ids: query.get('live') === '1' ? [...running] : null,
@@ -125,6 +134,18 @@ export async function createApp(options: AppOptions): Promise<App> {
     if (agent !== null && !/^[A-Za-z0-9_-]+$/.test(agent)) throw notFound();
     return agent;
   };
+  router.get('/api/sources', ({ query }) => sourcesSummary(db, sources, optIntParam(query, 'from'), now()));
+  router.get('/api/sessions/:id/trace', ({ params, query }) => {
+    const { offset, limit } = page(query);
+    return trace(db, params.id, optEnumParam(query, 'kind', KINDS), agentParam(query), query.get('failures') === '1', offset, limit, query.get('latest') === '1');
+  });
+  router.get('/api/sessions/:id/trace/export', ({ params, res }) => {
+    const data = trace(db, params.id, null, null, false, 0, 10000);
+    res.setHeader('Content-Disposition', 'attachment; filename="trace.json"');
+    activity.record('export', { list: 'trace', session: params.id, rows: data.items.length });
+    return data;
+  });
+
   // Ids in the path are integers; anything else is not a record.
   const recordRef = (params: Record<string, string>) => {
     if (!/^\d{1,12}$/.test(params.file) || !/^\d{1,12}$/.test(params.line)) throw notFound();
@@ -158,6 +179,8 @@ export async function createApp(options: AppOptions): Promise<App> {
     tool: strParam(query, 'tool', 200),
     category: optEnumParam(query, 'category', LEDGER_CATEGORIES),
     project: strParam(query, 'project'),
+    host: optEnumParam(query, 'host', HOSTS),
+    deepseek: query.get('deepseek') === '1',
     session: strParam(query, 'session'),
     outcome: optEnumParam(query, 'outcome', OUTCOMES),
     from: optIntParam(query, 'from'),
@@ -169,6 +192,8 @@ export async function createApp(options: AppOptions): Promise<App> {
     state: optEnumParam(query, 'state', ['open', 'acknowledged'] as const),
     rule: strParam(query, 'rule', 100),
     project: strParam(query, 'project'),
+    host: optEnumParam(query, 'host', HOSTS),
+    deepseek: query.get('deepseek') === '1',
     session: strParam(query, 'session'),
     from: optIntParam(query, 'from'),
     to: optIntParam(query, 'to'),

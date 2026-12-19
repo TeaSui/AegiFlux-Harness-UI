@@ -15,7 +15,7 @@ const MODE_HELP: Record<string, string> = {
 const STATE_TONE: Record<string, 'info' | 'good' | 'critical' | 'idle'> = { starting: 'info', running: 'info', exited: 'good', failed: 'critical' };
 
 function Launcher() {
-  const projects = useApi<any>('/api/projects');
+  const projects = useApi<any>('/api/projects?control=1');
   const runs = useApi<any>('/api/runs', 'all');
   const toast = useToast();
   const [project, setProject] = useState('');
@@ -134,7 +134,7 @@ export function Run({ control }: { control: boolean | undefined }) {
       <div className="page-head">
         <div>
           <h1>Run</h1>
-          <p className="lede">Start a headless run in a project and watch it like any other session. Interactive work stays in the terminal.</p>
+          <p className="lede">Start a headless Claude Code run in a project and watch it like any other session. Interactive work stays in the terminal.</p>
         </div>
       </div>
       {control === undefined ? null : control ? (

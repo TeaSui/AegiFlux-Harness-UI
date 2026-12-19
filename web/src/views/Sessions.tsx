@@ -1,3 +1,4 @@
+import { Host, SourceFilter } from './Traces';
 // Sessions: find one from what you remember of it.
 import { useEffect, useMemo, useState } from 'react';
 import { qs, useApi } from '../api';
@@ -46,6 +47,7 @@ export function Sessions({ query, facets }: { query: URLSearchParams; facets?: {
   const projects = useApi<any>('/api/projects');
   const path = `/api/sessions${qs({
     q: q.length >= 2 ? q : null,
+    host: query.get('host'), deepseek: query.get('deepseek'), issues: query.get('issues'),
     project: query.get('project'),
     model: query.get('model'),
     entrypoint: query.get('entrypoint'),
@@ -66,7 +68,7 @@ export function Sessions({ query, facets }: { query: URLSearchParams; facets?: {
   const total = list.data?.total ?? 0;
   const set = (key: string) => (e: React.ChangeEvent<HTMLSelectElement>) => setQuery({ [key]: e.target.value || null, offset: null });
   const toggle = (key: string) => setQuery({ [key]: query.get(key) === '1' ? null : '1', offset: null });
-  const filtered = ['q', 'project', 'model', 'entrypoint', 'risk', 'errors', 'live', 'days', 'on'].some((k) => query.get(k));
+  const filtered = ['host', 'deepseek', 'issues', 'q', 'project', 'model', 'entrypoint', 'risk', 'errors', 'live', 'days', 'on'].some((k) => query.get(k));
   return (
     <div className="page">
       <div className="page-head">
@@ -76,7 +78,7 @@ export function Sessions({ query, facets }: { query: URLSearchParams; facets?: {
         </div>
       </div>
       {calendar.length ? (
-        <Plate title="Activity" note="Spend per day over the last 26 weeks. Pick a day to list its sessions." aside={<CalendarKey />}>
+        <Plate title="Activity" note="All hosts, spend per day over the last 26 weeks. Pick a day to list its sessions." aside={<CalendarKey />}>
           <div className="plate-row">
             <div className="flow-wrap"><Calendar days={calendar} selected={on} onPick={(start) => setQuery({ on: start === null ? null : String(start), days: null, offset: null })} /></div>
             <div className="facts">
@@ -94,6 +96,8 @@ export function Sessions({ query, facets }: { query: URLSearchParams; facets?: {
       ) : null}
       <div className="filters">
         <input data-filter className="field grow" type="search" value={text} placeholder="Search what was said or run   /" aria-label="Search sessions" onChange={(e) => setText(e.target.value)} />
+        <SourceFilter query={query} />
+        {query.get('issues') && <button className="btn" onClick={() => toggle('issues')}>Issues only ×</button>}
         <select className="field" value={query.get('project') ?? ''} onChange={set('project')} aria-label="Project">
           <option value="">All projects</option>
           {(projects.data?.items ?? []).map((p: any) => (
@@ -120,7 +124,7 @@ export function Sessions({ query, facets }: { query: URLSearchParams; facets?: {
         </select>
         <div className="seg">
           <button aria-pressed={query.get('errors') === '1'} onClick={() => toggle('errors')}>With errors</button>
-          <button aria-pressed={query.get('live') === '1'} onClick={() => toggle('live')}>Running</button>
+          <button aria-pressed={query.get('live') === '1'} onClick={() => toggle('live')}>Running (Claude)</button>
         </div>
         <select className="field" value={query.get('sort') ?? ''} onChange={set('sort')} aria-label="Sort">
           <option value="">Latest first</option>
@@ -132,7 +136,7 @@ export function Sessions({ query, facets }: { query: URLSearchParams; facets?: {
       <div className="panel table-wrap">
         {items.length === 0 && !list.loading ? (
           <Empty title={filtered ? 'No session matches these filters' : 'No sessions yet'}>
-            {filtered ? <button className="linkish" onClick={() => navigate('/sessions')}>Clear the filters</button> : 'Sessions appear here as soon as Claude Code writes a transcript.'}
+            {filtered ? <button className="linkish" onClick={() => navigate('/sessions')}>Clear the filters</button> : 'Sessions appear here as soon as a host writes a transcript.'}
           </Empty>
         ) : (
           <table>
@@ -168,7 +172,7 @@ export function Sessions({ query, facets }: { query: URLSearchParams; facets?: {
                     <td style={{ verticalAlign: 'middle' }}><ShapeStrip shape={s.shape} /></td>
                     <td className="nowrap" title={new Date(s.lastTs).toLocaleString()}>{when(s.lastTs)}</td>
                     <td className="r">{duration(s.durationMs)}</td>
-                    <td className="nowrap">{s.models.length ? modelName(s.models[0]) : '—'}{s.models.length > 1 ? <span className="muted"> +{s.models.length - 1}</span> : null}</td>
+                    <td className="nowrap"><Host host={s.host} deepseek={s.deepseek} />{s.models.length ? modelName(s.models[0]) : '—'}{s.models.length > 1 ? <span className="muted"> +{s.models.length - 1}</span> : null}</td>
                     <td className="r">
                       {int(s.toolCalls)}
                       {trouble ? <div className="cell-sub" style={{ color: 'var(--critical)' }}>{trouble} failed</div> : null}

@@ -7,7 +7,7 @@ import { compact, dayLabel, hourLabel, int, modelName, money, percent, shortPath
 import { Empty, Mark, Problem, navigate, setQuery } from '../ui';
 import { MoneyFlow, Plate } from '../visuals';
 
-const GROUPS: Array<[string, string]> = [['model', 'Model'], ['project', 'Project'], ['skill', 'Skill'], ['plugin', 'Plugin'], ['agent', 'Agent type']];
+const GROUPS: Array<[string, string]> = [['model', 'Model'], ['host', 'Host'], ['project', 'Project'], ['skill', 'Skill'], ['plugin', 'Plugin'], ['agent', 'Agent type']];
 const RANGES: Array<[string, string]> = [['1', 'Today, by hour'], ['7', '7 days'], ['30', '30 days'], ['90', '90 days']];
 const MAX_SERIES = 6;
 

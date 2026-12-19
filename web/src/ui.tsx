@@ -61,6 +61,7 @@ export function Link({ to, children, className, current, title }: { to: string; 
 // ---- icons ------------------------------------------------------------------------------------------
 
 const PATHS: Record<string, ReactNode> = {
+  download: <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />,
   now: <><circle cx="12" cy="12" r="3" /><path d="M12 3v3M12 18v3M3 12h3M18 12h3" /></>,
   sessions: <><path d="M4 6h16M4 12h16M4 18h10" /></>,
   audit: <><path d="M12 3 5 6v5c0 4.5 2.900 8 7 10 4.100-2 7-5.500 7-10V6z" /><path d="m9 12 2 2 4-4" /></>,
@@ -101,8 +102,9 @@ export function Icon({ name, size }: { name: string; size?: number }) {
 
 const tint = (v: string) => `color-mix(in srgb, var(${v}) 58%, var(--surface))`;
 
-// The six views: an ink outline with one flat colour each, so the rail reads by colour as well as by shape.
+// The views: an ink outline with one flat colour each, so the rail reads by colour as well as by shape.
 const VIEW_ICONS: Record<string, ReactNode> = {
+  traces: <><path d="M3 4h13v3H3zM7 10h14v3H7zM10 16h7v3h-7z" fill={tint('--s3')} /><path d="M3 7v11h4M3 11h4" /></>,
   now: <><circle cx="12" cy="12" r="8.500" fill={tint('--s8')} /><circle cx="12" cy="12" r="2.600" fill="var(--ink)" stroke="none" /><path d="M12 1.800v3M12 19.200v3M1.800 12h3M19.200 12h3" /></>,
   sessions: <><path d="M3 7.500a2 2 0 0 1 2-2h4.200l2 2.200H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill={tint('--s4')} /><path d="M7 12.500h10M7 15.500h6" /></>,
   audit: <><path d="M12 2.800 4.800 5.800v5.400c0 4.400 2.900 7.900 7.200 9.900 4.300-2 7.200-5.500 7.200-9.900V5.800z" fill={tint('--s6')} /><path d="m8.800 12 2.300 2.300 4.200-4.600" /></>,

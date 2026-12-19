@@ -2,7 +2,7 @@
 import type { Db } from './db.ts';
 import { badRequest } from './http.ts';
 
-export const GROUPS = ['model', 'project', 'skill', 'plugin', 'agent'] as const;
+export const GROUPS = ['model', 'host', 'project', 'skill', 'plugin', 'agent'] as const;
 export type Group = (typeof GROUPS)[number];
 export type Bucket = 'hour' | 'day';
 const MAX_BUCKETS = 1000;
@@ -10,6 +10,7 @@ const DAY = 86_400_000;
 const HOUR = 3_600_000;
 
 const GROUP_SQL: Record<Group, string> = {
+  host: 's.host',
   model: "COALESCE(c.model, '(none)')",
   project: 's.project',
   skill: "COALESCE(c.skill, '(none)')",

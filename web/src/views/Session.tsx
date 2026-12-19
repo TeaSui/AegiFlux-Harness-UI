@@ -1,3 +1,4 @@
+import { Host, Waterfall } from './Traces';
 // One session, read as a recorder tape: prompts, replies and tool calls in order, each tool call
 // paired with its result, and every row pointing at the transcript line it came from.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -13,7 +14,7 @@ const MAX_ITEMS = 12_000;
 
 type Item = Record<string, any> & { kind: string; ts: number; file: number; line: number };
 
-function useTimeline(id: string, agent: string | null) {
+function useTimeline(id: string, agent: string | null, enabled: boolean) {
   const [state, setState] = useState<{ key: string; items: Item[]; total: number; file: number | null; error: string | null; loading: boolean }>({ key: '', items: [], total: 0, file: null, error: null, loading: true });
   const key = `${id}|${agent ?? ''}`;
   const run = useRef(0);
@@ -38,13 +39,15 @@ function useTimeline(id: string, agent: string | null) {
     [id, agent, key],
   );
   useEffect(() => {
+    if (!enabled) return;
     setState({ key, items: [], total: 0, file: null, error: null, loading: true });
     void load(0, []);
-  }, [key, load]);
+  }, [key, load, enabled]);
   // When this session grows, re-read its tail: new rows arrive and a pending tool call gets its result.
   const itemsRef = useRef<Item[]>([]);
   itemsRef.current = state.key === key ? state.items : [];
   useEffect(() => {
+    if (!enabled) return;
     let timer: number | undefined;
     const off = onPush((event, data) => {
       if (event !== 'open' && !(event === 'index' && (data.sessions ?? []).includes(id))) return;
@@ -59,7 +62,7 @@ function useTimeline(id: string, agent: string | null) {
       off();
       if (timer) window.clearTimeout(timer);
     };
-  }, [id, load]);
+  }, [id, load, enabled]);
   return state.key === key ? state : { key, items: [], total: 0, file: null, error: null, loading: true };
 }
 
@@ -275,15 +278,17 @@ export function Session({ id, query }: { id: string; query: URLSearchParams }) {
   const agent = query.get('agent');
   const show = query.get('show') ?? 'all';
   // a link that asks for a filtered tape gets the tape
-  const mode = query.get('view') === 'tape' || query.get('show') ? 'tape' : query.get('view') === 'path' ? 'path' : 'replay';
+  const mode = query.get('view') === 'trace' ? 'trace' : query.get('view') === 'tape' || query.get('show') ? 'tape' : query.get('view') === 'path' ? 'path' : 'replay';
   const session = useApi<any>(`/api/sessions/${encodeURIComponent(id)}`, (ids) => ids.includes(id));
-  const timeline = useTimeline(id, agent);
-  const context = useApi<any>(`/api/sessions/${encodeURIComponent(id)}/context${qs({ agent })}`, (ids) => ids.includes(id));
-  const files = useApi<any>(`/api/sessions/${encodeURIComponent(id)}/files`, (ids) => ids.includes(id));
-  const found = useApi<any>(`/api/audit/findings${qs({ session: id, limit: 1000 })}`, (ids) => ids.includes(id));
+  const timeline = useTimeline(id, agent, mode === 'tape' || mode === 'replay');
+  const context = useApi<any>(mode === 'trace' ? null : `/api/sessions/${encodeURIComponent(id)}/context${qs({ agent })}`, (ids) => ids.includes(id));
+  const files = useApi<any>(mode === 'trace' ? null : `/api/sessions/${encodeURIComponent(id)}/files`, (ids) => ids.includes(id));
+  const found = useApi<any>(mode === 'trace' ? null : `/api/audit/findings${qs({ session: id, limit: 1000 })}`, (ids) => ids.includes(id));
   const toast = useToast();
   const [text, setText] = useState('');
   const s = session.data;
+  const price = !s?.apiCalls ? 'No usage reported' : s.cost.unpricedCalls === s.apiCalls ? 'Unpriced'
+    : money(s.cost.estimated) + (s.cost.unpricedCalls ? ' + unpriced usage' : '');
 
   const byTool = useMemo(() => {
     const m = new Map<string, any[]>();
@@ -390,15 +395,15 @@ export function Session({ id, query }: { id: string; query: URLSearchParams }) {
     <div className="page">
       <div className="page-head">
         <div style={{ minWidth: 0, flex: '1 1 480px' }}>
-          <div className="muted" style={{ marginBottom: 4 }}><Link to="/sessions">Sessions</Link> / {s ? shortPath(s.cwd) || s.project : ''}</div>
+          <div className="muted" style={{ marginBottom: 4 }}><Link to="/">Traces</Link> / <Link to="/sessions">Sessions</Link> / {s ? shortPath(s.cwd) || s.project : ''}</div>
           <h1 style={{ overflowWrap: 'anywhere' }}>{s?.title ?? 'Loading the session'}</h1>
           {s ? (
             <p className="lede">
-              {s.live ? <Pill tone="info" icon={null}>running</Pill> : null} {when(s.firstTs)} to {when(s.lastTs)}, {duration(s.durationMs)}
+              <Host host={s.host} deepseek={s.deepseek} /> {s.live ? <Pill tone="info" icon={null}>running</Pill> : null} {when(s.firstTs)} to {when(s.lastTs)}, {duration(s.durationMs)}
               {s.gitBranch ? `, branch ${s.gitBranch}` : ''}{s.entrypoint ? `, started from ${s.entrypoint}` : ''}
               {mode !== 'tape' ? (
                 <>
-                  . <b className="num">{money(s.cost.estimated)}</b> in {int(s.apiCalls)} responses and {int(s.toolCalls)} tool calls
+                  . <b className="num">{price}</b> · {int(s.apiCalls)} response{s.apiCalls === 1 ? '' : 's'} · {int(s.toolCalls)} tool call{s.toolCalls === 1 ? '' : 's'}
                   {s.findings ? <>, <Link to={`/audit${qs({ session: id })}`}>{s.openFindings} open of {s.findings} findings</Link></> : null}.
                 </>
               ) : null}
@@ -411,6 +416,8 @@ export function Session({ id, query }: { id: string; query: URLSearchParams }) {
           </button>
         ) : null}
       </div>
+      {s?.parent && <Link to={'/sessions/' + encodeURIComponent(s.parent) + '?view=trace'}>Open parent trace</Link>}
+      {s?.children?.map((child: any) => <p key={child.id}><Link to={'/sessions/' + encodeURIComponent(child.id) + '?view=trace'}>Child trace · {child.title ?? child.id}</Link></p>)}
       {s?.sourceRemoved ? <div className="banner warn"><Mark tone="warn">A transcript of this session is no longer on disk. The figures remain; its tape and raw records cannot be read.</Mark></div> : null}
       {s && !s.hasMain ? <div className="banner info"><Mark tone="info">This session has subagent transcripts but no main transcript.</Mark></div> : null}
 
@@ -418,7 +425,7 @@ export function Session({ id, query }: { id: string; query: URLSearchParams }) {
         <dl className="stats">
           <div className="stat">
             <dt>Cost</dt>
-            <dd className="num">{money(s.cost.estimated)}</dd>
+            <dd className="num">{price}</dd>
             <small title={s.cost.reportedBasis}>
               {s.cost.reported !== null ? `harness reported ${money(s.cost.reported)} over ${s.cost.reportedRuns} run${s.cost.reportedRuns === 1 ? '' : 's'}` : s.cost.basis}
               {s.cost.unpricedCalls ? `, ${s.cost.unpricedCalls} unpriced` : ''}
@@ -449,6 +456,7 @@ export function Session({ id, query }: { id: string; query: URLSearchParams }) {
 
       <div className="filters section">
         <div className="seg" role="group" aria-label="How to read this session">
+          <button aria-pressed={mode === 'trace'} onClick={() => setQuery({ view: 'trace', show: null })}>Trace</button>
           <button aria-pressed={mode === 'replay'} onClick={() => setQuery({ view: null, show: null })}><Icon name="replay" size={14} />Replay</button>
           <button aria-pressed={mode === 'path'} onClick={() => setQuery({ view: 'path', show: null })} title="The hooks, skills, instructions and permission decisions this session went through"><Icon name="ops" size={14} />Path</button>
           <button aria-pressed={mode === 'tape'} onClick={() => setQuery({ view: 'tape' })}><Icon name="sessions" size={14} />Tape</button>
@@ -456,7 +464,7 @@ export function Session({ id, query }: { id: string; query: URLSearchParams }) {
         {agents.length > 1 ? (
           <select className="field" value={agent ?? ''} onChange={(e) => setQuery({ agent: e.target.value || null, step: null })} aria-label="Agent">
             {agents.map((a) => (
-              <option key={a.file} value={a.agentId ?? ''}>{a.agentId === null ? 'Main thread' : `${a.agentType} ${a.agentId.slice(0, 7)}`}</option>
+              <option key={a.file} value={a.agentId ?? ''}>{a.agentId === null ? mode === 'trace' ? 'All threads' : 'Main thread' : `${a.agentType} ${a.agentId.slice(0, 7)}`}</option>
             ))}
           </select>
         ) : null}
@@ -470,12 +478,12 @@ export function Session({ id, query }: { id: string; query: URLSearchParams }) {
             <input data-filter className="field grow" type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Filter this tape   /" aria-label="Filter the tape" />
           </>
         ) : (
-          <span className="muted">{mode === 'path' ? 'Which instructions, hooks, skills and permission decisions this session went through, in order.' : 'Step through the session and watch which part of the harness each row touched.'}</span>
+          <span className="muted">{mode === 'trace' ? 'Select an event to inspect its source and timing.' : mode === 'path' ? 'Which instructions, hooks, skills and permission decisions this session went through, in order.' : 'Step through the session and watch which part of the harness each row touched.'}</span>
         )}
       </div>
       <Problem error={timeline.error} />
       {agent && current ? <div className="banner info"><Mark tone="info">This is the {current.agentType} subagent.</Mark><span style={{ flex: 1 }} /><button className="linkish" onClick={() => setQuery({ agent: null, step: null })}>Back to the main thread</button></div> : null}
-      {mode === 'path' ? (
+      {mode === 'trace' ? <Waterfall id={id} agent={agent} key={id + '|' + agent} /> : mode === 'path' ? (
         <>
           <Path id={id} agent={agent} />
           <div className="side-row section">{sidePanels}</div>
