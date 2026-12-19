@@ -196,3 +196,57 @@ test('Qoder tool denials are scoped to the matching result, and subagent spans r
     h.destroy();
   }
 });
+
+test('Qoder threads can reuse response and tool ids without losing usage or pairing the wrong result', async () => {
+  const h = new Home();
+  const qoderHome = join(h.root, 'qoder');
+  const project = join(qoderHome, 'projects/q');
+  const agents = join(project, 'session/subagents');
+  mkdirSync(agents, { recursive: true });
+  const b = { sid: 'session', at: T0 };
+  for (const child of [false, true]) {
+    const path = child ? join(agents, 'agent-child.jsonl') : join(project, 'session.jsonl');
+    writeFileSync(path, lines([
+      rec.assistant(b, { id: 'response', usage: { output: child ? 7 : 3 }, content: [rec.toolUse('tool', 'Bash', { command: child ? 'pwd' : 'ls' })] }),
+      rec.toolResult({ ...b, at: T0 + 500 }, 'tool', { error: child }),
+    ]));
+  }
+  const c = await start(h, { qoderHome });
+  try {
+    const base = '/api/sessions/qoder%3Asession';
+    const session = await c.get(base);
+    assert.equal(session.usage.output, 10);
+    assert.equal(session.toolCalls, 2);
+    const trace = (await c.get(base + '/trace?kind=tool')).items;
+    for (const child of [false, true]) {
+      const agent = child ? 'child' : null;
+      const span = trace.find((item: any) => item.agent === agent);
+      const timeline = (await c.get(base + '/timeline' + (child ? '?agent=child' : ''))).items[0];
+      assert.equal(span.status, child ? 'error' : 'ok');
+      assert.equal(span.callId, timeline.id);
+      assert.equal(span.resultLine, 2);
+    }
+  } finally {
+    await c.close();
+    h.destroy();
+  }
+});
+
+test('Codex uses the command exit status even when stdout contains a different sample status', async () => {
+  const { h, opts, file } = fixture();
+  h.append(file, [
+    event('response_item', { type: 'function_call_output', call_id: 'same', output: 'Process exited with code 0\nOutput:\nExit code: 1' }, 1000),
+    event('response_item', { type: 'function_call', name: 'shell', call_id: 'two', arguments: '{"command":["false"]}' }, 1100),
+    event('response_item', { type: 'function_call_output', call_id: 'two', output: JSON.stringify({ output: '', metadata: { exit_code: 1 } }) }, 1200),
+  ]);
+  const c = await start(h, opts);
+  try {
+    const path = '/api/sessions/codex%3Asame';
+    const tools = (await c.get(path + '/trace?kind=tool')).items;
+    assert.deepEqual(tools.map((t: any) => t.status), ['ok', 'error']);
+    assert.deepEqual((await c.get(path + '/timeline')).items.filter((t: any) => t.kind === 'tool').map((t: any) => t.status), ['ok', 'error']);
+  } finally {
+    await c.close();
+    h.destroy();
+  }
+});

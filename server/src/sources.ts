@@ -106,8 +106,26 @@ function tool(name: string, args: any) {
   return { name: preview(name, 200), input };
 }
 
-export function normalize(rec: any, file: { host: Host; session_id: string }, line: number, state: DecoderState): any {
-  const scoped = (id: string) => file.session_id + ':' + id;
+// Codex has used both JSON envelopes and plain-text execution headers.
+// An exit code printed by the program itself is part of stdout.
+function commandFailed(content: string) {
+  if (content.startsWith('{')) {
+    try {
+      const code = JSON.parse(content)?.metadata?.exit_code;
+      if (Number.isInteger(code)) return code !== 0;
+    } catch {
+      // Ordinary command output can start with a brace.
+    }
+  }
+  const header = content.slice(0, 1024).split(/^Output:\s*$/m, 1)[0];
+  const exit = /^(?:Process exited with code |Exit code: )(-?\d+)\b/m.exec(header);
+  return exit ? Number(exit[1]) !== 0 : /^failed to (?:apply|parse)/i.test(content);
+}
+
+export function normalize(rec: any, file: { host: Host; session_id: string; agent_id: string | null }, line: number, state: DecoderState): any {
+  // A Qoder subagent has its own transcript and may restart its ID sequence.
+  const scope = file.agent_id === null ? file.session_id : 'agent:' + file.session_id + ':' + file.agent_id;
+  const scoped = (id: string) => scope + ':' + id;
   if (file.host !== 'codex') {
     const m = rec.message;
     if (rec.type === 'assistant' && m) {
@@ -180,7 +198,7 @@ export function normalize(rec: any, file: { host: Host; session_id: string }, li
       if (['function_call_output', 'custom_tool_call_output'].includes(p.type) && p.call_id) {
         const content = typeof p.output === 'string' ? p.output : JSON.stringify(p.output ?? '');
         const denied = /^(?:user rejected|rejected by user|approval denied)/i.test(content);
-        const failed = p.is_error === true || p.status === 'failed' || /^(?:Process exited with code |Exit code: )[1-9]\d*\b/m.test(content) || /^failed to (?:apply|parse)/i.test(content);
+        const failed = p.is_error === true || p.status === 'failed' || commandFailed(content);
         return { ...user([{ type: 'tool_result', tool_use_id: scoped(p.call_id), content, is_error: failed }]), toolDenialKind: denied ? 'rejected' : undefined };
       }
       break;

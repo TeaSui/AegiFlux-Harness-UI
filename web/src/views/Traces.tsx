@@ -70,9 +70,11 @@ export function Traces({ query }: { query: URLSearchParams }) {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
   }, []);
-  const days = Number(query.get('days'));
-  const from = [1, 7, 30].includes(days) ? now - days * 86_400_000 : null;
-  const source = query.get('source');
+  const requestedDays = Number(query.get('days'));
+  const days = [1, 7, 30].includes(requestedDays) ? requestedDays : 0;
+  const from = days ? now - days * 86_400_000 : null;
+  const requestedSource = query.get('source');
+  const source = requestedSource && Object.hasOwn(labels, requestedSource) ? requestedSource as Key : null;
   const q = query.get('q') ?? '';
   const [input, setInput] = useState(q);
   useEffect(() => setInput(q), [q]);
@@ -104,8 +106,8 @@ export function Traces({ query }: { query: URLSearchParams }) {
           selected={source === s.key} onClick={() => select(source === s.key ? null : s.key)} />)}
       </div>
       <div className="trace-heading">
-        <h2>{source ? labels[source as Key] : 'All'} traces <span>{int(total)}</span></h2>
-        <Link to={'/sessions' + qs({ ...filters, days, from: null })}>Advanced filters →</Link>
+        <h2>{source ? labels[source] : 'All'} traces <span>{int(total)}</span></h2>
+        <Link to={'/sessions' + qs({ ...filters, days: days || null, from: null })}>Advanced filters →</Link>
       </div>
       <div className="filters">
         <input data-filter className="field grow" type="search" aria-label="Search traces" placeholder="Search prompts, replies, commands or IDs   /" value={input} onChange={e => setInput(e.target.value)} />

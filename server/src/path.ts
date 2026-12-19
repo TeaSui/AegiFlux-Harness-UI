@@ -44,7 +44,7 @@ function promptLine(body: string, origin: string): string {
 /** Two spellings of one skill: the name alone, or the name behind its plugin. */
 const sameSkill = (a: string | null, b: string) => a !== null && (a === b || a.endsWith(`:${b}`) || b.endsWith(`:${a}`));
 
-export function buildPath(file: { id: number; path: string; offset: number; host: Host; session_id: string }, maxLine: number, subagent = false) {
+export function buildPath(file: { id: number; path: string; offset: number; host: Host; session_id: string; agent_id: string | null }, maxLine: number, subagent = false) {
   const steps: Array<Step & { key: string }> = [];
   const pending = new Map<string, string>(); // tool call id -> tool name
   let turn = 0;
